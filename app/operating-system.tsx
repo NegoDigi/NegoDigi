@@ -1610,10 +1610,12 @@ function bonusServiceUsage(
       (movement) =>
         movement.bonus_id === bonus.id && movement.movement_type === "usage",
     )
-    .sort((a, b) =>
-      (a.created_at || a.occurred_on || "").localeCompare(
-        b.created_at || b.occurred_on || "",
-      ),
+    .sort(
+      (a, b) =>
+        (a.occurred_on || a.created_at || "").localeCompare(
+          b.occurred_on || b.created_at || "",
+        ) ||
+        (a.created_at || "").localeCompare(b.created_at || ""),
     );
   /**
    * Delivery accounting stores service-level data in detail.services. Older
@@ -29546,21 +29548,36 @@ function BonusesView({
       <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/[.06] bg-white/[.02] p-3">
         {!clientMode && (
           <>
-            <span className="mr-1 text-xs font-medium text-slate-400">
-              Mostrar
-            </span>
-            <select
-              value={statusFilter}
-              onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
+            <div
+              className="flex flex-wrap gap-1.5"
+              role="group"
               aria-label="Filtrar bonos por estado"
-              className="h-9 rounded-lg border border-white/[.08] bg-[#111722] px-2.5 text-xs text-slate-200"
             >
-              <option value="unarchived">No archivados</option>
-              <option value="active">Activos</option>
-              <option value="exhausted">Agotados</option>
-              <option value="archived">Archivados</option>
-              <option value="all">Todos</option>
-            </select>
+              {[
+                { value: "unarchived", label: "Activos y agotados" },
+                { value: "active", label: "Activos" },
+                { value: "exhausted", label: "Agotados" },
+                { value: "archived", label: "Archivados" },
+                { value: "all", label: "Todos" },
+              ].map(({ value, label }) => {
+                const selected = statusFilter === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setStatusFilter(value as typeof statusFilter)}
+                    className={`rounded-full border px-3 py-2 text-xs font-semibold transition-colors ${
+                      selected
+                        ? "border-sky-400/50 bg-sky-400/15 text-sky-200"
+                        : "border-white/[.08] text-slate-400 hover:border-sky-400/35 hover:text-slate-200"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           </>
         )}
         <span className="mr-1 text-xs font-medium text-slate-400">
@@ -37080,6 +37097,7 @@ function TransactionsTable({
   const [classification, setClassification] = React.useState<
     "all" | "income" | "expense" | "investment" | "subscription" | "one_off"
   >("all");
+  const [movementSearch, setMovementSearch] = React.useState("");
   const [period, setPeriod] = React.useState(madridMonthKey());
   const [editing, setEditing] = React.useState<Transaction | null>(null);
   const [deleting, setDeleting] = React.useState<Transaction | null>(null);
@@ -37089,16 +37107,41 @@ function TransactionsTable({
   const ordered = React.useMemo(
     () =>
       rows
-        .filter(
-          (row) =>
-            (period === "all" || financeMonthKey(row.occurred_on) === period) &&
-            (classification === "all" ||
-              (classification === "subscription"
-                ? row.movement_kind === "subscription"
-                : classification === "one_off"
-                  ? row.movement_kind === "one_off"
-                  : row.transaction_type === classification)),
-        )
+        .filter((row) => {
+          const matchesPeriod =
+            period === "all" || financeMonthKey(row.occurred_on) === period;
+          const matchesClassification =
+            classification === "all" ||
+            (classification === "subscription"
+              ? row.movement_kind === "subscription"
+              : classification === "one_off"
+                ? row.movement_kind === "one_off"
+                : row.transaction_type === classification);
+          const clientName =
+            clients.find((client) => client.id === row.client_id)?.name || "";
+          const editorName =
+            editors.find((editor) => editor.id === row.editor_id)?.name || "";
+          const searchableText = [
+            row.concept,
+            row.category,
+            row.account,
+            row.notes,
+            row.occurred_on,
+            clientName,
+            editorName,
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLocaleLowerCase("es-ES");
+          return (
+            matchesPeriod &&
+            matchesClassification &&
+            (!movementSearch.trim() ||
+              searchableText.includes(
+                movementSearch.trim().toLocaleLowerCase("es-ES"),
+              ))
+          );
+        })
         .sort((a, b) => {
           if (sort === "amount_desc")
             return (
@@ -37115,11 +37158,22 @@ function TransactionsTable({
             a.id.localeCompare(b.id)
           );
         }),
-    [classification, period, rows, sort],
+    [classification, editors, clients, movementSearch, period, rows, sort],
   );
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/[.06] bg-white/[.02] p-3">
+        <div className="relative min-w-[220px] flex-1 sm:max-w-sm">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+          <input
+            type="search"
+            aria-label="Buscar movimientos"
+            placeholder="Buscar por concepto, cliente, editor..."
+            value={movementSearch}
+            onChange={(event) => setMovementSearch(event.target.value)}
+            className="h-9 w-full rounded-lg border border-white/[.08] bg-[#111722] pl-9 pr-3 text-xs text-slate-200 outline-none placeholder:text-slate-500 focus:border-sky-400/50"
+          />
+        </div>
         <span className="mr-1 text-xs font-medium text-slate-400">Filtrar</span>
         <select
           aria-label="Periodo de movimientos"
