@@ -688,6 +688,7 @@ type Bonus = {
   status: string;
   paid_on: string | null;
   updated_at: string | null;
+  archived_at?: string | null;
   expires_on?: string | null;
   renewal_notice_days?: number | null;
   bonus_type?: "credit" | "closed_pack";
@@ -3095,7 +3096,7 @@ export function OperatingSystem() {
                 ? supabase
                     .from("bonus_balances")
                     .select(
-                      "id,client_id,name,initial_amount,declared_pending_amount,used_amount,available_amount,excess_amount,status,paid_on,expires_on,updated_at",
+                      "id,client_id,name,initial_amount,declared_pending_amount,used_amount,available_amount,excess_amount,status,paid_on,expires_on,updated_at,archived_at",
                     )
                     .order("updated_at", { ascending: false })
                 : Promise.resolve({ data: [], error: null }),
@@ -5013,6 +5014,25 @@ export function OperatingSystem() {
     }
     await refresh(["bonuses", "finance"]);
     setNotice("Bono actualizado.");
+    return true;
+  }
+  async function archiveBonus(id: string, archived: boolean) {
+    if (
+      blockPreviewMutation() ||
+      !profile ||
+      !isAdministrativeRole(profile.role)
+    )
+      return false;
+    const { error } = await supabase
+      .from("bonus_accounts")
+      .update({ archived_at: archived ? new Date().toISOString() : null })
+      .eq("id", id);
+    if (error) {
+      setError(error.message);
+      return false;
+    }
+    await refresh(["bonuses", "finance"]);
+    setNotice(archived ? "Bono archivado." : "Bono restaurado.");
     return true;
   }
   async function deleteBonus(id: string) {
@@ -8155,6 +8175,7 @@ export function OperatingSystem() {
           onCreateBonus={createBonus}
           onUpdateBonus={updateBonus}
           onDeleteBonus={admin ? deleteBonus : undefined}
+          onArchiveBonus={admin ? archiveBonus : undefined}
         />
       );
     if (view === "finanzas" && displayedRole === "Dirección")
@@ -29367,6 +29388,7 @@ function BonusesView({
   onCreateBonus,
   onUpdateBonus,
   onDeleteBonus,
+  onArchiveBonus,
 }: {
   bonuses: Bonus[];
   bonusMovements: BonusMovement[];
@@ -29404,9 +29426,11 @@ function BonusesView({
     },
   ) => Promise<boolean>;
   onDeleteBonus?: (id: string) => Promise<boolean>;
+  onArchiveBonus?: (id: string, archived: boolean) => Promise<boolean>;
 }) {
   const [showForm, setShowForm] = React.useState(false);
   const [editingId, setEditingId] = React.useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = React.useState<"unarchived" | "active" | "exhausted" | "archived" | "all">("unarchived");
   const [sort, setSort] = React.useState<
     | "updated_desc"
     | "updated_asc"
@@ -29417,7 +29441,16 @@ function BonusesView({
   >("updated_desc");
   const ordered = React.useMemo(
     () =>
-      [...bonuses].sort((a, b) => {
+      [...bonuses.filter((bonus) => {
+        const archived = Boolean(bonus.archived_at);
+        if (clientMode && archived) return false;
+        if (statusFilter === "all") return true;
+        if (statusFilter === "archived") return archived;
+        if (archived) return false;
+        if (statusFilter === "active") return number(bonus.available_amount) > 0;
+        if (statusFilter === "exhausted") return number(bonus.available_amount) <= 0;
+        return true;
+      })].sort((a, b) => {
         if (sort === "available_desc")
           return (
             number(b.available_amount) - number(a.available_amount) ||
@@ -29445,17 +29478,17 @@ function BonusesView({
           a.id.localeCompare(b.id)
         );
       }),
-    [bonuses, sort],
+    [bonuses, sort, statusFilter, clientMode],
   );
-  const available = bonuses.reduce(
+  const available = ordered.reduce(
     (sum, row) => sum + number(row.available_amount),
     0,
   );
-  const initial = bonuses.reduce(
+  const initial = ordered.reduce(
     (sum, row) => sum + number(row.initial_amount),
     0,
   );
-  const excess = bonuses.reduce(
+  const excess = ordered.reduce(
     (sum, row) => sum + number(row.excess_amount),
     0,
   );
@@ -29492,7 +29525,7 @@ function BonusesView({
         <Metric
           label="Saldo disponible"
           value={euro.format(available)}
-          detail={`${bonuses.length} bonos visibles`}
+          detail={`${ordered.length} bonos visibles`}
           icon={WalletCards}
         />
         <Metric
@@ -29511,9 +29544,27 @@ function BonusesView({
         />
       </div>
       <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/[.06] bg-white/[.02] p-3">
+        {!clientMode && (
+          <>
+            <span className="mr-1 text-xs font-medium text-slate-400">
+              Mostrar
+            </span>
+            <select
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
+              aria-label="Filtrar bonos por estado"
+              className="h-9 rounded-lg border border-white/[.08] bg-[#111722] px-2.5 text-xs text-slate-200"
+            >
+              <option value="unarchived">No archivados</option>
+              <option value="active">Activos</option>
+              <option value="exhausted">Agotados</option>
+              <option value="archived">Archivados</option>
+              <option value="all">Todos</option>
+            </select>
+          </>
+        )}
         <span className="mr-1 text-xs font-medium text-slate-400">
-          Ordenar bonos
-        </span>
+          Ordenar bonos        </span>
         <select
           value={sort}
           onChange={(event) => setSort(event.target.value as typeof sort)}
@@ -29544,7 +29595,9 @@ function BonusesView({
             </tr>
           </thead>
           <tbody>
-            {ordered.map((bonus) => (
+            {ordered.length === 0 ? (
+              <tr><td colSpan={7} className="p-8 text-center text-sm text-slate-500">No hay bonos en este filtro.</td></tr>
+            ) : ordered.map((bonus) => (
               <React.Fragment key={bonus.id}>
                 <tr className="border-b border-white/[.045] hover:bg-white/[.025]">
                   <td className="py-4 pl-5 text-left">
@@ -29584,6 +29637,22 @@ function BonusesView({
                         >
                           {editingId === bonus.id ? "Cerrar" : "Editar"}
                         </button>
+                        {onArchiveBonus && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const action = bonus.archived_at ? "restaurar" : "archivar";
+                              const confirmed = window.confirm(
+                                "¿" + (bonus.archived_at ? "Restaurar" : "Archivar") + " el bono “" + bonus.name + "”? Se conservarán su saldo y su historial.",
+                              );
+                              if (confirmed)
+                                await onArchiveBonus(bonus.id, !bonus.archived_at);
+                            }}
+                            className="rounded-lg border border-sky-400/25 px-3 py-1.5 text-xs text-sky-200 hover:bg-sky-400/10"
+                          >
+                            {bonus.archived_at ? "Restaurar" : "Archivar"}
+                          </button>
+                        )}
                         {onDeleteBonus && (
                           <button
                             type="button"
@@ -29600,7 +29669,9 @@ function BonusesView({
                         )}
                       </div>
                     )}{" "}
-                    {number(bonus.available_amount) === 0 ? (
+                    {bonus.archived_at ? (
+                      <Status tone="blue">Archivado</Status>
+                    ) : number(bonus.available_amount) === 0 ? (
                       <Status tone="red">Agotado</Status>
                     ) : (
                       <Status tone="green">Activo</Status>
